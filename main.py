@@ -79,6 +79,11 @@ class ConnectAccountState(StatesGroup):
     waiting_password = State()
 
 
+class UserEditState(StatesGroup):
+    waiting_msg1 = State()
+    waiting_msg2 = State()
+
+
 class AdminEditState(StatesGroup):
     waiting_msg1 = State()
     waiting_msg2 = State()
@@ -126,7 +131,7 @@ def save_db():
         logging.error(f"Bazani saqlashda xatolik: {e}")
 
 
-def get_greetings() -> tuple[str, str]:
+def get_global_greetings() -> tuple[str, str]:
     load_db()
     g = db_data.get("global_greetings", {})
     m1 = (g.get("msg1") or START_SALOM_1).strip()
@@ -143,13 +148,27 @@ def get_user_record(user_id: int) -> dict:
             "paused": False,
             "ai_enabled": True,
             "accounts": [],
+            "greetings": {"msg1": None, "msg2": None},
         }
         db_data["users"][uid_str] = rec
         save_db()
     rec.setdefault("paused", False)
     rec.setdefault("ai_enabled", True)
     rec.setdefault("accounts", [])
+    if not isinstance(rec.get("greetings"), dict):
+        rec["greetings"] = {"msg1": None, "msg2": None}
+    rec["greetings"].setdefault("msg1", None)
+    rec["greetings"].setdefault("msg2", None)
     return rec
+
+
+def get_user_greetings(user_id: int) -> tuple[str, str]:
+    gm1, gm2 = get_global_greetings()
+    rec = get_user_record(user_id)
+    ug = rec.get("greetings", {})
+    um1 = (ug.get("msg1") or "").strip()
+    um2 = (ug.get("msg2") or "").strip()
+    return (um1 if um1 else gm1), (um2 if um2 else gm2)
 
 
 def is_ai_actively_running(rec: dict) -> bool:
@@ -171,9 +190,10 @@ def get_profile_name(acc_info: dict, me_obj=None) -> str:
             return full
         if getattr(me_obj, "username", None):
             return f"@{me_obj.username}"
-    saved_name = (acc_info.get("first_name") or "").strip()
-    if saved_name:
-        return saved_name
+    parts_saved = [acc_info.get("first_name") or "", acc_info.get("last_name") or ""]
+    full_saved = " ".join(p.strip() for p in parts_saved if p and p.strip()).strip()
+    if full_saved:
+        return full_saved
     if acc_info.get("username"):
         return f"@{acc_info['username']}"
     return "Foydalanuvchi"
@@ -196,6 +216,16 @@ def main_menu_kb(user_id: int) -> ReplyKeyboardMarkup:
     if user_id in ADMIN_IDS:
         rows.append([KeyboardButton(text="🛡 Admin Panel")])
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+
+
+def settings_inline_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="✏️ 1-xabarni o'zgartirish", callback_data="usr:edit_m1")],
+            [InlineKeyboardButton(text="✏️ 2-xabarni o'zgartirish", callback_data="usr:edit_m2")],
+            [InlineKeyboardButton(text="🔄 Standart xabarlarga qaytarish", callback_data="usr:reset_msgs")],
+        ]
+    )
 
 
 def phone_step_reply_kb() -> ReplyKeyboardMarkup:
@@ -586,7 +616,7 @@ async def start_single_userbot(owner_id: int, acc_info: dict):
             greet_key = (client_key, sender.id)
             if greet_key not in greeted_users:
                 greeted_users.add(greet_key)
-                m1, m2 = get_greetings()
+                m1, m2 = get_user_greetings(owner_id)
 
                 async with client.action(event.chat_id, "typing"):
                     await asyncio.sleep(1.0)
@@ -1096,7 +1126,7 @@ async def show_settings_screen(message: types.Message):
         return
     user_id = message.from_user.id
     rec = get_user_record(user_id)
-    m1, m2 = get_greetings()
+    m1, m2 = get_user_greetings(user_id)
 
     ai_on = bool(rec.get("ai_enabled", True))
     ai_holat_str = "🟢 ON" if ai_on else "🔴 OFF"
@@ -1110,13 +1140,108 @@ async def show_settings_screen(message: types.Message):
         f"⏸ Pauza:            {pauza_str}\n"
         f"🔗 Accountlar:      {acc_count} ta\n\n"
         "━━━━━━━━━━━━━━━━━━\n\n"
-        "💬 XABARLAR\n"
-        "(admin tomonidan boshqariladi)\n\n"
+        "💬 XABARLAR\n\n"
         f"1️⃣ \"{m1}\"\n\n"
         f"2️⃣ \"{m2}\"\n\n"
         "━━━━━━━━━━━━━━━━━━"
     )
-    await message.answer(text, reply_markup=main_menu_kb(user_id))
+    await message.answer(text, reply_markup=settings_inline_kb())
+
+
+@dp.callback_query(F.data == "usr:edit_m1")
+async def user_edit_m1_cb(callback: types.CallbackQuery, state: FSMContext):
+    user_id = callback.from_user.id
+    m1, _ = get_user_greetings(user_id)
+    await state.set_state(UserEditState.waiting_msg1)
+    text = (
+        "✏️ 1-XABARNI O'ZGARTIRISH\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        "Hozirgi matn:\n"
+        "┌────────────────────────────────┐\n"
+        f"│ \"{m1}\"\n"
+        "└────────────────────────────────┘\n\n"
+        "Yangi 1-xabarni yuboring 👇"
+    )
+    try:
+        await callback.message.edit_text(text, reply_markup=step_action_inline_kb("code_hint"))
+    except Exception:
+        await callback.message.answer(text, reply_markup=step_action_inline_kb("code_hint"))
+    await callback.answer()
+
+
+@dp.message(UserEditState.waiting_msg1)
+async def user_save_m1(message: types.Message, state: FSMContext):
+    new_m1 = (message.text or "").strip()
+    if not new_m1:
+        await message.answer("⚠️ Matn bo'sh bo'lmasligi kerak.", reply_markup=step_action_inline_kb("code_hint"))
+        return
+    user_id = message.from_user.id
+    rec = get_user_record(user_id)
+    rec["greetings"]["msg1"] = new_m1
+    save_db()
+    await state.clear()
+    await message.answer(
+        f"✅ 1-xabar yangilandi!\n\nYangi matn:\n\"{new_m1}\"",
+        reply_markup=main_menu_kb(user_id),
+    )
+
+
+@dp.callback_query(F.data == "usr:edit_m2")
+async def user_edit_m2_cb(callback: types.CallbackQuery, state: FSMContext):
+    user_id = callback.from_user.id
+    _, m2 = get_user_greetings(user_id)
+    await state.set_state(UserEditState.waiting_msg2)
+    text = (
+        "✏️ 2-XABARNI O'ZGARTIRISH\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        "Hozirgi matn:\n"
+        "┌────────────────────────────────┐\n"
+        f"│ \"{m2}\"\n"
+        "└────────────────────────────────┘\n\n"
+        "Yangi 2-xabarni yuboring 👇"
+    )
+    try:
+        await callback.message.edit_text(text, reply_markup=step_action_inline_kb("code_hint"))
+    except Exception:
+        await callback.message.answer(text, reply_markup=step_action_inline_kb("code_hint"))
+    await callback.answer()
+
+
+@dp.message(UserEditState.waiting_msg2)
+async def user_save_m2(message: types.Message, state: FSMContext):
+    new_m2 = (message.text or "").strip()
+    if not new_m2:
+        await message.answer("⚠️ Matn bo'sh bo'lmasligi kerak.", reply_markup=step_action_inline_kb("code_hint"))
+        return
+    user_id = message.from_user.id
+    rec = get_user_record(user_id)
+    rec["greetings"]["msg2"] = new_m2
+    save_db()
+    await state.clear()
+    await message.answer(
+        f"✅ 2-xabar yangilandi!\n\nYangi matn:\n\"{new_m2}\"",
+        reply_markup=main_menu_kb(user_id),
+    )
+
+
+@dp.callback_query(F.data == "usr:reset_msgs")
+async def user_reset_msgs_cb(callback: types.CallbackQuery):
+    user_id = callback.from_user.id
+    rec = get_user_record(user_id)
+    rec["greetings"] = {"msg1": None, "msg2": None}
+    save_db()
+    m1, m2 = get_user_greetings(user_id)
+    try:
+        await callback.message.edit_text(
+            f"✅ Standart xabarlarga qaytarildi!\n\n1️⃣ \"{m1}\"\n2️⃣ \"{m2}\"",
+            reply_markup=settings_inline_kb(),
+        )
+    except Exception:
+        await callback.message.answer(
+            f"✅ Standart xabarlarga qaytarildi!\n\n1️⃣ \"{m1}\"\n2️⃣ \"{m2}\"",
+            reply_markup=main_menu_kb(user_id),
+        )
+    await callback.answer()
 
 
 # ================= ADMIN PANEL =================
@@ -1161,7 +1286,7 @@ async def admin_edit_m1_cb(callback: types.CallbackQuery, state: FSMContext):
     if callback.from_user.id not in ADMIN_IDS:
         await callback.answer("Ruxsat yo'q", show_alert=True)
         return
-    m1, _ = get_greetings()
+    m1, _ = get_global_greetings()
     await state.set_state(AdminEditState.waiting_msg1)
     text = (
         "✏️ 1-XABARNI O'ZGARTIRISH\n"
@@ -1202,7 +1327,7 @@ async def admin_edit_m2_cb(callback: types.CallbackQuery, state: FSMContext):
     if callback.from_user.id not in ADMIN_IDS:
         await callback.answer("Ruxsat yo'q", show_alert=True)
         return
-    _, m2 = get_greetings()
+    _, m2 = get_global_greetings()
     await state.set_state(AdminEditState.waiting_msg2)
     text = (
         "✏️ 2-XABARNI O'ZGARTIRISH\n"
