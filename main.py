@@ -376,59 +376,6 @@ def build_start_screen(ism: str) -> str:
     )
 
 
-def match_special_question(text: str, profile_name: str) -> str | None:
-    norm = re.sub(r"[^\w\s]", " ", (text or "").lower()).strip()
-    norm = re.sub(r"\s+", " ", norm)
-    if not norm:
-        return None
-
-    name_clean = re.sub(r"[^\w\s]", " ", (profile_name or "").lower()).strip()
-    name_clean = re.sub(r"\s+", " ", name_clean)
-
-    kimsan_phrases = {
-        "sen kimsan",
-        "kimsen",
-        "sen kim",
-        "isming nima",
-        "kim siz",
-        "kim bu",
-        "sen kim ozi",
-    }
-    if norm in kimsan_phrases or any(p in norm for p in ["sen kimsan", "kimsen", "isming nima", "kim siz"]):
-        return f"Men {profile_name}ning yordamchisiman. U hozir band, savolingizga men javob beraman."
-
-    if name_clean and (f"sen {name_clean}nisanmi" in norm or f"sen {name_clean}misan" in norm or f"{name_clean}misan" in norm):
-        return (
-            f"Yo'q, men {profile_name}ning shaxsiy AI yordamchisiman. "
-            f"U band bo'lganda savollarga men javob beraman."
-        )
-
-    qayerda_phrases = {
-        "qayerda",
-        "qayerdasiz",
-        "qayerda ekansiz",
-        "bandmi",
-        "bandmisiz",
-    }
-    if (
-        norm in qayerda_phrases
-        or (name_clean and f"{name_clean} qayerda" in norm)
-        or "qayerda" in norm
-        or "bandmisiz" in norm
-        or "bandmi" in norm
-    ):
-        return f"{profile_name} hozir band. Online bo'lsa o'zi javob beradi. Hozircha men yordamchisiman."
-
-    qachon_phrases = {"qachon keladi", "qachon yozadi", "qachon kiradi"}
-    if norm in qachon_phrases or "qachon keladi" in norm or "qachon yozadi" in norm:
-        return (
-            f"Aniq vaqtni bilmayman. {profile_name} online bo'lishi bilan o'zi javob beradi. "
-            f"Savolingizni qoldirsangiz, men yordam beraman."
-        )
-
-    return None
-
-
 async def extract_event_media_payload(event: events.NewMessage.Event) -> tuple[str, list[genai_types.Part], str]:
     text = (event.raw_text or "").strip()
     parts: list[genai_types.Part] = []
@@ -438,10 +385,7 @@ async def extract_event_media_payload(event: events.NewMessage.Event) -> tuple[s
         raw_bytes = await event.download_media(file=bytes)
         if raw_bytes and len(raw_bytes) <= MAX_MEDIA_BYTES:
             parts.append(genai_types.Part.from_bytes(data=raw_bytes, mime_type="image/jpeg"))
-            prompt_txt = (
-                f"Foydalanuvchi rasm yubordi. Rasm mazmunini tahlil qil va unga mos real odamdek javob ber. "
-                f"Qo'shimcha matn: {text or 'yoq'}"
-            )
+            prompt_txt = f"Suhbatdosh rasm yubordi. {text}".strip()
             history_summary = f"[Rasm] {text}".strip()
             return prompt_txt, parts, history_summary
 
@@ -452,10 +396,7 @@ async def extract_event_media_payload(event: events.NewMessage.Event) -> tuple[s
             if event.document and getattr(event.document, "mime_type", None):
                 mime = event.document.mime_type
             parts.append(genai_types.Part.from_bytes(data=raw_bytes, mime_type=mime))
-            prompt_txt = (
-                f"Foydalanuvchi video yubordi. Videoni ko'rib, mazmuniga mos tabiiy va qisqa javob ber. "
-                f"Qo'shimcha matn: {text or 'yoq'}"
-            )
+            prompt_txt = f"Suhbatdosh video yubordi. {text}".strip()
             history_summary = f"[Video] {text}".strip()
             return prompt_txt, parts, history_summary
 
@@ -466,26 +407,19 @@ async def extract_event_media_payload(event: events.NewMessage.Event) -> tuple[s
             if event.document and getattr(event.document, "mime_type", None):
                 mime = event.document.mime_type
             parts.append(genai_types.Part.from_bytes(data=raw_bytes, mime_type=mime))
-            prompt_txt = (
-                f"Foydalanuvchi ovozli xabar yubordi. Avval ovoz mazmunini ichingda tingla/tushun, "
-                f"keyin shunga mos samimiy va aniq javob ber. Qo'shimcha matn: {text or 'yoq'}"
-            )
+            prompt_txt = f"Suhbatdosh ovozli xabar yubordi. {text}".strip()
             history_summary = f"[Ovozli xabar] {text}".strip()
             return prompt_txt, parts, history_summary
 
     if event.sticker:
         emo = ""
-        alt = ""
         if event.document and getattr(event.document, "attributes", None):
             for attr in event.document.attributes:
                 if isinstance(attr, DocumentAttributeSticker):
                     emo = attr.alt or ""
                     break
         alt = text or emo or "stiker"
-        prompt_txt = (
-            f"Foydalanuvchi stiker yubordi (stiker belgisi/kayfiyati: {alt}). "
-            f"Stiker kayfiyatiga mos samimiy va tabiiy javob ber."
-        )
+        prompt_txt = f"Suhbatdosh '{alt}' stikerini yubordi."
         history_summary = f"[Stiker: {alt}]"
         return prompt_txt, parts, history_summary
 
@@ -508,27 +442,24 @@ async def extract_event_media_payload(event: events.NewMessage.Event) -> tuple[s
             "text/markdown",
         }
         if raw_bytes and len(raw_bytes) <= MAX_MEDIA_BYTES and (
-            mime in supported_doc_mimes or mime.startswith("image/") or mime.startswith("video/") or mime.startswith("audio/")
+            mime in supported_doc_mimes
+            or mime.startswith("image/")
+            or mime.startswith("video/")
+            or mime.startswith("audio/")
         ):
             parts.append(genai_types.Part.from_bytes(data=raw_bytes, mime_type=mime))
-            prompt_txt = (
-                f"Foydalanuvchi '{fname}' nomli fayl yubordi. Fayl mazmunini tahlil qilib, "
-                f"unga mos javob ber. Qo'shimcha matn: {text or 'yoq'}"
-            )
+            prompt_txt = f"Suhbatdosh '{fname}' faylini yubordi. {text}".strip()
             history_summary = f"[Fayl: {fname}] {text}".strip()
             return prompt_txt, parts, history_summary
 
-        prompt_txt = (
-            f"Foydalanuvchi '{fname}' faylini yubordi. Faylni olganingni va qisqa samimiy javobni yoz. "
-            f"Qo'shimcha matn: {text or 'yoq'}"
-        )
+        prompt_txt = f"Suhbatdosh '{fname}' faylini yubordi. {text}".strip()
         history_summary = f"[Fayl: {fname}] {text}".strip()
         return prompt_txt, parts, history_summary
 
     if text:
-        return f"Yangi xabar: {text}", parts, text
+        return text, parts, text
 
-    return "Buni ko'rdim, ayting nima demoqchisiz?", parts, "[Noma'lum xabar]"
+    return "Suhbatdosh xabar yubordi.", parts, "[Xabar]"
 
 
 async def generate_ai_reply(
@@ -540,21 +471,22 @@ async def generate_ai_reply(
     profile_name: str,
 ) -> str:
     hist_key = (client_key, sender_id)
-    history = chat_histories[hist_key][-8:]
+    history = chat_histories[hist_key][-10:]
     history_block = "\n".join(history) if history else "Hozircha yoq"
 
     system_instruction = (
         f"Sen {profile_name}ning shaxsiy Telegram akkauntida yordamchi AI san. "
-        f"O'zingni {profile_name}ning yordamchisi deb tanishtir. "
-        f"O'zbek tilida, samimiy, qisqa va tushunarli javob ber. Real odamdek suhbatlash. "
-        f"Barcha turdagi xabarlarga (matn, rasm, video, ovoz, stiker, fayl) javob ber. "
-        f"Agar suhbatdosh {profile_name} haqida so'rasa, {profile_name} hozir band ekanini va online bo'lsa o'zi javob berishini ayt. "
-        f"Faqat shaxsiy suhbat savollariga javob ber; guruh, kanal yoki bot mavzulariga aralashma."
+        f"O'zingni {profile_name}ning yordamchisi deb tanishtir, lekin buni qolip yoki buyruqdek emas, "
+        f"jonli va tabiiy odamdek gapir. O'zbek tilida, samimiy, erkin va qisqa-tushunarli suhbatlash. "
+        f"Senga hech qanday mavzu yoki javob cheklovi qo'yilmagan: har qanday savolga, hazilga, "
+        f"kundalik gapga, rasm, video, ovoz, stiker va faylga real odamdek erkin javob ber. "
+        f"Agar suhbatdosh {profile_name} haqida so'rasa, {profile_name} hozir band ekanini va "
+        f"online bo'lsa o'zi javob berishini tabiiy ohangda ayt."
     )
 
     full_text_prompt = (
         f"Oldingi suhbat:\n{history_block}\n\n"
-        f"{user_prompt}\n"
+        f"Suhbatdosh: {user_prompt}\n"
         f"Javob:"
     )
 
@@ -571,13 +503,13 @@ async def generate_ai_reply(
             )
             reply_text = (getattr(response, "text", None) or "").strip()
             if reply_text:
-                chat_histories[hist_key].append(f"Foydalanuvchi: {history_summary}")
+                chat_histories[hist_key].append(f"Suhbatdosh: {history_summary}")
                 chat_histories[hist_key].append(f"AI: {reply_text}")
                 return reply_text
         except Exception as e:
             logging.warning(f"Model {model_name} xatolik ({client_key}): {e}")
 
-    return "Buni ko'rdim, ayting nima demoqchisiz?"
+    return f"Men {profile_name}ning yordamchisiman, hozircha shu yerdaman — yana bir bor yozib ko'ring."
 
 
 async def stop_single_userbot(owner_id: int, phone: str):
@@ -650,17 +582,6 @@ async def start_single_userbot(owner_id: int, acc_info: dict):
                     await asyncio.sleep(1.0)
                     await event.reply(m2)
                 return
-
-            raw_text = (event.raw_text or "").strip()
-            if raw_text and not (event.photo or event.video or event.video_note or event.voice or event.audio or event.sticker or event.document):
-                special = match_special_question(raw_text, profile_name)
-                if special:
-                    async with client.action(event.chat_id, "typing"):
-                        await asyncio.sleep(0.5)
-                        await event.reply(special)
-                    chat_histories[(client_key, sender.id)].append(f"Foydalanuvchi: {raw_text}")
-                    chat_histories[(client_key, sender.id)].append(f"AI: {special}")
-                    return
 
             async with client.action(event.chat_id, "typing"):
                 user_prompt, media_parts, hist_summary = await extract_event_media_payload(event)
