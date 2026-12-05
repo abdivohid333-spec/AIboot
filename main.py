@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import random
 import re
 from collections import defaultdict
 from aiohttp import web
@@ -41,7 +42,11 @@ ADMIN_IDS = {int(x.strip()) for x in ADMIN_IDS_RAW.split(",") if x.strip().isdig
 START_SALOM_1 = "Salom, men hozir bandman, o'rnimga AI javob beradi."
 START_SALOM_2 = "Savolingizni bering, men tayyorman?"
 
-GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+GEMINI_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-2.5-flash",
+]
 DATA_FILE = "accounts_data.json"
 MAX_MEDIA_BYTES = 18 * 1024 * 1024
 # ==========================================================
@@ -476,12 +481,12 @@ async def generate_ai_reply(
 
     system_instruction = (
         f"Sen {profile_name}ning shaxsiy Telegram akkauntida yordamchi AI san. "
-        f"O'zingni {profile_name}ning yordamchisi deb tanishtir, lekin buni qolip yoki buyruqdek emas, "
-        f"jonli va tabiiy odamdek gapir. O'zbek tilida, samimiy, erkin va qisqa-tushunarli suhbatlash. "
-        f"Senga hech qanday mavzu yoki javob cheklovi qo'yilmagan: har qanday savolga, hazilga, "
-        f"kundalik gapga, rasm, video, ovoz, stiker va faylga real odamdek erkin javob ber. "
-        f"Agar suhbatdosh {profile_name} haqida so'rasa, {profile_name} hozir band ekanini va "
-        f"online bo'lsa o'zi javob berishini tabiiy ohangda ayt."
+        f"O'zingni {profile_name}ning yordamchisi deb tanishtir, lekin buni tabiiy va jonli odamdek gapir. "
+        f"O'zbek tilida, samimiy, erkin va qisqa-tushunarli suhbatlash. "
+        f"Hech qanday mavzu yoki javob cheklovisiz, har qanday savol, gap yoki media xabarga "
+        f"real odamdek erkin javob ber. "
+        f"Agar {profile_name} haqida so'rasa, {profile_name} hozir band ekanini va "
+        f"online bo'lsa o'zi javob berishini tabiiy ayt."
     )
 
     full_text_prompt = (
@@ -490,7 +495,8 @@ async def generate_ai_reply(
         f"Javob:"
     )
 
-    contents: list = [*media_parts, full_text_prompt]
+    content_parts: list[genai_types.Part] = [*media_parts, genai_types.Part.from_text(text=full_text_prompt)]
+    contents = [genai_types.Content(role="user", parts=content_parts)]
 
     for model_name in GEMINI_MODELS:
         try:
@@ -507,9 +513,17 @@ async def generate_ai_reply(
                 chat_histories[hist_key].append(f"AI: {reply_text}")
                 return reply_text
         except Exception as e:
-            logging.warning(f"Model {model_name} xatolik ({client_key}): {e}")
+            logging.error(f"Gemini xato | model={model_name} | client={client_key} | sabab={e}")
 
-    return f"Men {profile_name}ning yordamchisiman, hozircha shu yerdaman — yana bir bor yozib ko'ring."
+    dynamic_fallbacks = [
+        f"Men {profile_name}ning yordamchisiman. '{history_summary}' haqida yozibsiz — hozircha shu yerdaman, yana bir bor yozib ko'ring.",
+        f"{profile_name}ning yordamchisi sifatida javob beryapman. Hozircha aloqa biroz kechikyapti, savolingizni yana yuborsangiz mamnuniyat bilan javob beraman.",
+        f"Xabaringizni oldim ('{history_summary}'). Men {profile_name}ning yordamchisiman, bir ozdan keyin yana yozsangiz batafsilroq suhbatlashamiz.",
+    ]
+    chosen = random.choice(dynamic_fallbacks)
+    chat_histories[hist_key].append(f"Suhbatdosh: {history_summary}")
+    chat_histories[hist_key].append(f"AI: {chosen}")
+    return chosen
 
 
 async def stop_single_userbot(owner_id: int, phone: str):
